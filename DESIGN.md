@@ -119,6 +119,10 @@ The API always attaches `sources` from retrieval (not from the model’s prose).
 
 `score` is cosine similarity approximated as `1 - distance` from Chroma (cosine space), clamped to `[0, 1]`. Empty corpus or empty retrieval still returns `200` with a clear `answer` and `sources: []`.
 
+## Storage
+
+`ChromaVectorStore` receives its Chroma client instead of creating it, so the same store works with an embedded client today and an HTTP client to a Chroma server next. Clients are built in `app/storage/chroma_clients.py` (telemetry off); the store owns the client it is given and closes it on shutdown. Tests can inject an in-memory client.
+
 ## Data on disk
 
 | Path | Contents |

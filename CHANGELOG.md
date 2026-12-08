@@ -25,6 +25,7 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Changed
 
+- `ChromaVectorStore` now takes a Chroma client (built by `app.storage.chroma_clients.create_persistent_client`) instead of a path, preparing the switch to a Chroma server. No behavior change.
 - Chunking uses `langchain-text-splitters` with real token counts ([ADR-0008](docs/adr/0008-token-aware-chunking-library.md)) instead of the hand-written 4-characters-per-token splitter. Chunks never exceed `CHUNK_SIZE_TOKENS` (overlap included), text is no longer rewritten, and special-token strings in documents are safe. **Chunk boundaries differ: re-ingest existing documents.** `CHUNK_OVERLAP_TOKENS` must now be smaller than `CHUNK_SIZE_TOKENS` (validated at startup).
 - Error bodies now include `request_id` (matches `X-Request-ID`), including `HTTPException` responses such as 404 and 503. Unexpected exceptions return a generic JSON `500` instead of a plain-text error; the traceback is logged only. FastAPI's 422 body is unchanged.
 - OpenAI failures map to precise status codes ([ADR-0006](docs/adr/0006-openai-error-mapping.md)): rate limit 503 with `Retry-After`, authentication/permission 503, timeout 504, other errors 502 (previously always 502). Upstream text is never returned; failures are logged as `openai_request_failed` with type and upstream status.

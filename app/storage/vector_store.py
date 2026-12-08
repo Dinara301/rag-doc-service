@@ -1,12 +1,9 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
-import chromadb
 from chromadb.api.client import Client
-from chromadb.config import Settings as ChromaSettings
 
 
 @dataclass(frozen=True)
@@ -69,29 +66,23 @@ class VectorStore(Protocol):
 
 
 class ChromaVectorStore:
-    """`VectorStore` backed by a local persistent ChromaDB collection using cosine distance."""
+    """`VectorStore` backed by a ChromaDB collection (cosine distance) on an injected client."""
 
     def __init__(
         self,
-        persist_path: Path,
+        client: Client,
         collection_name: str = "documents",
         *,
         max_batch_size: int | None = None,
     ) -> None:
-        """Open or create the persistent Chroma store at `persist_path`, telemetry disabled.
+        """Use `client` and open or create the chunk collection `collection_name`.
 
-        `max_batch_size` caps how many chunks go into one Chroma `add` call; it defaults to the
-        client's own limit (a single larger call fails). Tests pass a small value.
+        The store takes ownership of `client` and closes it in `close()`. Build clients with
+        `app.storage.chroma_clients`. `max_batch_size` caps how many chunks go into one Chroma
+        `add` call; it defaults to the client's own limit (a single larger call fails). Tests
+        pass a small value.
         """
-        persist_path.mkdir(parents=True, exist_ok=True)
-        # PersistentClient is typed as ClientAPI, which omits close(); the concrete Client has it.
-        self._client = cast(
-            "Client",
-            chromadb.PersistentClient(
-                path=str(persist_path),
-                settings=ChromaSettings(anonymized_telemetry=False),
-            ),
-        )
+        self._client = client
         self._max_batch_size = max_batch_size or self._client.get_max_batch_size()
         self._collection = self._client.get_or_create_collection(
             name=collection_name,
