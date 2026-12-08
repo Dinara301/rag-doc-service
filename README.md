@@ -122,6 +122,17 @@ Tests mock OpenAI (hash embeddings + fake generator). They never call the live A
 uv run pytest
 ```
 
+### Running integration tests
+
+Tests marked `integration` (in `tests/integration/`) run the store and API against a real Chroma server over HTTP. They are skipped by default. Start a server, then select them:
+
+```bash
+uv run chroma run --path /tmp/chroma-it --port 8000   # in another terminal
+uv run pytest -m integration
+```
+
+Set `CHROMA_TEST_HOST` / `CHROMA_TEST_PORT` if the server is not on `127.0.0.1:8000`. Each test uses uniquely named collections and removes them, so the server can be reused. With no server the run stops with a message that says how to start one. CI will run them against the Chroma container (Plan 09). For a production-like check use the same Chroma release as the locked client (`uv pip show chromadb`).
+
 ## Quality checks
 
 All of these must pass before every commit:

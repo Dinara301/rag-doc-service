@@ -67,3 +67,5 @@ files = ["app", "scripts", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "-m 'not integration'"
+markers = ["integration: needs a running Chroma server; run with `pytest -m integration`"]
