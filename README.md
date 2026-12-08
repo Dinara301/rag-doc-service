@@ -27,7 +27,7 @@ Use `uv run <command>` to run anything inside the environment (or `source .venv/
 
 ## Configuration
 
-Settings come from environment variables or a local `.env` file ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/), [ADR-0004](docs/adr/0004-config-lifespan-and-health.md)). Invalid values stop startup with a validation error; the API key is never printed.
+Settings come from environment variables or a local `.env` file ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/), [ADR-0004](docs/adr/0004-config-lifespan-and-health.md)). Invalid values stop startup with a validation error; the API key is never printed. Chroma options that the selected `CHROMA_MODE` ignores are rejected.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -36,7 +36,12 @@ Settings come from environment variables or a local `.env` file ([pydantic-setti
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model |
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per-request timeout for OpenAI calls |
 | `OPENAI_MAX_RETRIES` | `2` | SDK retries (0-10) with backoff on connection errors, 408, 409, 429 and 5xx |
-| `CHROMA_PATH` | `data/chroma` | Embedded Chroma directory |
+| `CHROMA_MODE` | `embedded` | `embedded` (local directory) or `http` (Chroma server, [ADR-0009](docs/adr/0009-chroma-server-mode.md)) |
+| `CHROMA_PATH` | `data/chroma` | Embedded Chroma directory (embedded mode only) |
+| `CHROMA_HOST` | `localhost` | Chroma server host (http mode only) |
+| `CHROMA_PORT` | `8000` | Chroma server port (http mode only) |
+| `CHROMA_SSL` | `false` | Use HTTPS to reach Chroma (http mode only) |
+| `CHROMA_TIMEOUT_SECONDS` | `10` | Per-request timeout for Chroma calls (http mode only) |
 | `CHUNK_SIZE_TOKENS` | `800` | Maximum chunk size in `cl100k_base` tokens |
 | `CHUNK_OVERLAP_TOKENS` | `150` | Overlap between chunks in tokens (counted inside the size; must be smaller than it) |
 | `MAX_FILE_BYTES` | `10485760` | Per-file upload limit (400 when exceeded) |

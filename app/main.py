@@ -14,7 +14,7 @@ from app.dependencies import AppServices
 from app.logging_config import configure_logging
 from app.metrics import setup_metrics
 from app.rag.llm import AnswerGenerator, Embedder, OpenAIAnswerGenerator, OpenAIEmbedder
-from app.storage.chroma_clients import create_persistent_client
+from app.storage.chroma_clients import create_chroma_client
 from app.storage.vector_store import ChromaVectorStore, VectorStore
 
 # Placeholder so the app can start (and serve /health, /documents) without a key;
@@ -61,9 +61,7 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """Build `AppServices` on startup and release their resources on shutdown."""
         async with AsyncExitStack() as stack:
-            store = vector_store or ChromaVectorStore(
-                create_persistent_client(resolved.chroma_path)
-            )
+            store = vector_store or ChromaVectorStore(create_chroma_client(resolved))
             stack.callback(store.close)
 
             resolved_embedder, resolved_generator = embedder, generator

@@ -121,7 +121,7 @@ The API always attaches `sources` from retrieval (not from the model’s prose).
 
 ## Storage
 
-`ChromaVectorStore` receives its Chroma client instead of creating it, so the same store works with an embedded client today and an HTTP client to a Chroma server next. Clients are built in `app/storage/chroma_clients.py` (telemetry off); the store owns the client it is given and closes it on shutdown. Tests can inject an in-memory client.
+`ChromaVectorStore` receives its Chroma client instead of creating it, so the same store works with an embedded client or an HTTP client to a Chroma server. `CHROMA_MODE` picks one ([ADR-0009](docs/adr/0009-chroma-server-mode.md)); clients are built in `app/storage/chroma_clients.py` (telemetry off). In HTTP mode the client is connected at startup (an unreachable server stops startup) and gets the configured request timeout. The store owns the client it is given and closes it on shutdown; tests can inject an in-memory client.
 
 ## Data on disk
 
