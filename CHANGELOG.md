@@ -29,6 +29,7 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Changed
 
+- Docs describe both storage modes: DESIGN has a storage-modes diagram, updated ingest steps and data locations; README has a Chroma-server run example and a refreshed advisories note.
 - Vector store outages return a generic `503` ("Vector store is unavailable; retry later") instead of `500`. Chroma reads are retried up to 3 times on connection errors; writes and deletes are not ([ADR-0009](docs/adr/0009-chroma-server-mode.md)). `tenacity` and `httpx` are now direct dependencies (already installed through other packages).
 - Documents are listed from a registry collection instead of scanning all chunks ([ADR-0010](docs/adr/0010-documents-registry.md)); `delete_document` removes the registry entry first, then the chunks, and can be retried after a failure. **Data stored before this change is not listed: delete the Chroma data and re-ingest** (a `registry_missing` warning is logged at startup).
 - `ChromaVectorStore` now takes a Chroma client (built by `app.storage.chroma_clients.create_persistent_client`) instead of a path, preparing the switch to a Chroma server. No behavior change.

@@ -30,11 +30,25 @@ flowchart LR
   LLM --> JSONResponse
 ```
 
+Storage can run embedded in the API process (development, tests) or as a separate Chroma server that several API instances share ([ADR-0009](docs/adr/0009-chroma-server-mode.md)):
+
+```mermaid
+flowchart LR
+  subgraph embedded [CHROMA_MODE=embedded]
+    A1[API] --> D1[(data/chroma)]
+  end
+  subgraph http [CHROMA_MODE=http]
+    A2[API replica 1] --> C[Chroma server]
+    A3[API replica 2] --> C
+    C --> D2[(Chroma volume)]
+  end
+```
+
 | Layer | Path | Responsibility |
 | --- | --- | --- |
 | HTTP | `app/api/` | Parse requests, call use-cases, return Pydantic models |
 | RAG | `app/rag/` | Load, chunk, embed, retrieve, prompt, generate |
-| Storage | `app/storage/` | Persist and query chunks (`VectorStore`: add, query, list, delete, `ping` for readiness, `close`); Chroma is hidden behind this |
+| Storage | `app/storage/` | Persist and query chunks (`VectorStore`: add, query, list, delete, `ping` and `check_compatibility` for readiness, `close`); Chroma, its client factory and its documents registry are hidden behind this |
 
 `app/config.py` holds model names (`gpt-4o-mini`, `text-embedding-3-small`), chunk sizes, and paths.
 
@@ -49,7 +63,7 @@ flowchart LR
 1. Validate **every** file before storing anything: allowed extension, size under the limit, readable PDF, non-empty text. One bad file rejects the whole request (HTTP 400) and nothing is stored.
 2. Split every file's text into overlapping chunks.
 3. Embed all chunks of all files with OpenAI `text-embedding-3-small` (batched, 100 inputs per request). Nothing is written yet, so an OpenAI failure stores nothing.
-4. Write vectors and metadata (`document_id`, `filename`) to Chroma, one document at a time, in batches no larger than the Chroma client's maximum batch size (5461 in Chroma 1.5; one larger call fails). If a write fails, delete every document this request started writing, then return the error ([ADR-0007](docs/adr/0007-ingest-consistency.md)).
+4. Write vectors and metadata (`document_id`, `filename`) to Chroma, then the document's registry record, one document at a time, in batches no larger than the Chroma client's maximum batch size (5461 in Chroma 1.5; one larger call fails). If a write fails, delete every document this request started writing, then return the error ([ADR-0007](docs/adr/0007-ingest-consistency.md)).
 5. Return document ids and chunk counts.
 
 Every request gets a correlation ID (`asgi-correlation-id` middleware): an inbound `X-Request-ID` UUID is kept, otherwise one is generated, and it is returned in the `X-Request-ID` response header. A structlog processor adds it as `request_id` to every log record written while the request is handled, including uvicorn's access line ([ADR-0005](docs/adr/0005-observability-stack.md)).
@@ -129,10 +143,10 @@ Documents are listed from a small registry collection (one record per document: 
 
 | Path | Contents |
 | --- | --- |
-| `data/chroma/` | Chroma persistent store (extracted text is stored as chunks; uploaded bytes are not kept) |
+| `data/chroma/` | Chroma persistent store in embedded mode (extracted text is stored as chunks; uploaded bytes are not kept). In HTTP mode the data lives on the Chroma server's volume instead |
 | `.cache/tiktoken/` | Tokenizer file for chunking, filled once by `scripts/warm_tiktoken.py` (set `TIKTOKEN_CACHE_DIR` to move it); contains no user data |
 
-`data/chroma/` is created when the app is built (`create_app`), not on import. Both directories are gitignored.
+In embedded mode `data/chroma/` is created when the app starts, not on import. Both directories are gitignored.
 
 ## Observability
 

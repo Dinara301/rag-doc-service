@@ -59,6 +59,13 @@ uv run uvicorn app.main:create_app --factory --reload
 
 The app is built by a factory, so importing `app.main` has no side effects (no `data/` created).
 
+To use a separate Chroma server instead of the embedded store (the server must be running first; use the same release as the locked client):
+
+```bash
+uv run chroma run --path /tmp/chroma-data --port 8000
+CHROMA_MODE=http CHROMA_HOST=127.0.0.1 CHROMA_PORT=8000 uv run uvicorn app.main:create_app --factory
+```
+
 Health endpoints: `GET /health/live` (alias `/health`) answers 200 while the process is up and never checks dependencies; `GET /health/ready` answers 200 when the API key is set and the vector store responds, otherwise 503 with a list of `reasons`. Use live for restarts and ready for traffic routing.
 
 ## Logging
@@ -157,6 +164,6 @@ Audit dependencies for known vulnerabilities (needs network):
 uv run pip-audit
 ```
 
-Known findings (2026-11-03): `chromadb 1.5.9` has 5 advisories with no fixed release yet (PYSEC-2026-311, -3813, -3814, -3815). They concern the Chroma HTTP server (remote model loading, RBAC/tenant checks). The current embedded mode with OpenAI embeddings does not expose them; when Chroma runs as a server (Plan 06), keep it on a private network and do not enable its auth providers or remote-code options.
+Known findings (2026-11-03): `chromadb 1.5.9` has 5 advisories with no fixed release yet (PYSEC-2026-311, -3813, -3814, -3815). They concern the Chroma HTTP server (remote model loading, RBAC/tenant checks). Embedded mode with OpenAI embeddings does not expose them. With `CHROMA_MODE=http`, keep the Chroma server on a private network that only the API can reach, and do not enable its auth providers or remote-code options ([ADR-0009](docs/adr/0009-chroma-server-mode.md)).
 
 Ruff is configured in `pyproject.toml` (line length 100; rules E, F, I, B, UP, S, D with Google docstring style). Module docstrings (`D100`) are not required, matching `PROJECT_RULES.md`; `assert` is allowed in tests.
