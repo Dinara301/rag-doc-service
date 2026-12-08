@@ -160,11 +160,11 @@ Error bodies are `ErrorResponse` (`detail`, `request_id`); `request_id` matches 
 | OpenAI rejects our key or permissions | `503` "Upstream service is misconfigured"; logged at error | Retry later; operator fixes the key | `test_openai_errors.py` |
 | OpenAI timeout (after SDK retries) | `504` | Retry with backoff | `test_openai_errors.py` |
 | Other OpenAI error (connection, 4xx, 5xx) | `502`; nothing stored on ingest | Retry with backoff | `test_openai_errors.py`, `test_ingest_consistency.py` |
-| Vector store write fails mid-ingest | `500`; this request's documents are deleted (`ingest_cleanup_failed` logged if that fails) | Retry the upload | `test_ingest_consistency.py` |
-| Vector store unreachable | `500` on requests that use it (catch-all); `/health/ready` is `503` | Retry later | `test_health.py` (readiness), `test_error_responses.py` (catch-all) |
+| Vector store write fails mid-ingest (other than a lost connection) | `500`; this request's documents are deleted (`ingest_cleanup_failed` logged if that fails) | Retry the upload | `test_ingest_consistency.py` |
+| Vector store unreachable (HTTP mode: connection failure or `CHROMA_TIMEOUT_SECONDS`) | `503` "Vector store is unavailable; retry later" on every route that uses it; reads were retried 3 times first, writes are attempted once and an interrupted ingest is cleaned up on a best-effort basis; `/health/ready` is `503` | Retry with backoff | `test_store_outages.py`, `test_health.py` |
 | Any other unexpected exception | `500` "Internal server error"; traceback (no locals) only in logs | Report the `request_id` | `test_error_responses.py`, `test_logging.py` |
 
-Upstream error text and stack traces never reach clients. Retries against OpenAI happen inside the SDK (`OPENAI_MAX_RETRIES`, `OPENAI_TIMEOUT_SECONDS`), so a failing request can take up to about `timeout x (retries + 1)` plus backoff.
+Upstream error text, addresses and stack traces never reach clients. Chroma reads (`query`, `list_documents`) are retried up to 3 times on connection errors with short exponential backoff (about 0.2 s, 0.4 s); writes and deletes are never retried because a lost reply could hide a completed write, and readiness pings are not retried so probes report the current state. Retries against OpenAI happen inside the SDK (`OPENAI_MAX_RETRIES`, `OPENAI_TIMEOUT_SECONDS`), so a failing request can take up to about `timeout x (retries + 1)` plus backoff.
 
 ## Security (v1)
 

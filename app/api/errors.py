@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.schemas import ErrorResponse
 from app.rag.loaders import DocumentRejectedError
+from app.storage.vector_store import StoreUnavailableError
 
 # Used when OpenAI does not send a usable `retry-after` (seconds) with a rate-limit error.
 DEFAULT_RETRY_AFTER_SECONDS: int = 10
@@ -132,3 +133,11 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=mapped.status_code,
         )
         return error_response(mapped.status_code, mapped.detail, mapped.headers or None)
+
+    @app.exception_handler(StoreUnavailableError)
+    async def handle_store_unavailable(_: Request, exc: StoreUnavailableError) -> JSONResponse:
+        """Return a generic 503 when the vector store cannot be reached; the cause is logged."""
+        log.error("vector_store_unavailable", cause_type=type(exc.__cause__).__name__)
+        return error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Vector store is unavailable; retry later"
+        )
