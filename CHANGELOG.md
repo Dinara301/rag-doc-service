@@ -8,6 +8,10 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Added
 
+- `integration` pytest marker and `tests/integration/`: store and API tests against a live Chroma server, skipped by default (`uv run pytest -m integration`; `CHROMA_TEST_HOST`/`CHROMA_TEST_PORT`). They also check that the request timeout reaches Chroma's HTTP session and that a silent server times out.
+- `/health/ready` reports `vector store server version is incompatible with this client` when the Chroma server and client have different major versions (details in the logs). Chroma 1.5.9 servers report a fixed `1.0.0`, so only major versions are compared. README has a new Chroma troubleshooting section.
+- `/health/ready` reports `vector store server version is incompatible with this client` when the Chroma server and client have different major versions (details in the logs). Chroma 1.5.9 servers report a fixed `1.0.0`, so only major versions are compared. README has a new Chroma troubleshooting section.
+- `CHROMA_MODE=http` runs against a separate Chroma server (`CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`, `CHROMA_TIMEOUT_SECONDS`), so API instances can share one vector store ([ADR-0009](docs/adr/0009-chroma-server-mode.md)). The default stays `embedded`. Chroma options that the selected mode ignores (for example `CHROMA_HOST` without `CHROMA_MODE=http`) stop startup.
 - `langchain-text-splitters` and `tiktoken` dependencies (ADR-0008), `scripts/warm_tiktoken.py`, and `app/rag/tokenizer.py` for an offline-safe `cl100k_base` encoding cached in `.cache/tiktoken`. Run the warm script once per checkout; tests stop with a clear message if the cache is empty.
 - `MAX_REQUEST_BYTES` (default 50 MiB): requests whose `Content-Length` exceeds it get `413` before the body is read, so oversized uploads are not received, spooled or embedded.
 - `OPENAI_TIMEOUT_SECONDS` (default 30) and `OPENAI_MAX_RETRIES` (default 2) settings, applied to the OpenAI client; retries use the SDK's built-in backoff.
@@ -25,6 +29,10 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Changed
 
+- Docs describe both storage modes: DESIGN has a storage-modes diagram, updated ingest steps and data locations; README has a Chroma-server run example and a refreshed advisories note.
+- Vector store outages return a generic `503` ("Vector store is unavailable; retry later") instead of `500`. Chroma reads are retried up to 3 times on connection errors; writes and deletes are not ([ADR-0009](docs/adr/0009-chroma-server-mode.md)). `tenacity` and `httpx` are now direct dependencies (already installed through other packages).
+- Documents are listed from a registry collection instead of scanning all chunks ([ADR-0010](docs/adr/0010-documents-registry.md)); `delete_document` removes the registry entry first, then the chunks, and can be retried after a failure. **Data stored before this change is not listed: delete the Chroma data and re-ingest** (a `registry_missing` warning is logged at startup).
+- `ChromaVectorStore` now takes a Chroma client (built by `app.storage.chroma_clients.create_persistent_client`) instead of a path, preparing the switch to a Chroma server. No behavior change.
 - Chunking uses `langchain-text-splitters` with real token counts ([ADR-0008](docs/adr/0008-token-aware-chunking-library.md)) instead of the hand-written 4-characters-per-token splitter. Chunks never exceed `CHUNK_SIZE_TOKENS` (overlap included), text is no longer rewritten, and special-token strings in documents are safe. **Chunk boundaries differ: re-ingest existing documents.** `CHUNK_OVERLAP_TOKENS` must now be smaller than `CHUNK_SIZE_TOKENS` (validated at startup).
 - Error bodies now include `request_id` (matches `X-Request-ID`), including `HTTPException` responses such as 404 and 503. Unexpected exceptions return a generic JSON `500` instead of a plain-text error; the traceback is logged only. FastAPI's 422 body is unchanged.
 - OpenAI failures map to precise status codes ([ADR-0006](docs/adr/0006-openai-error-mapping.md)): rate limit 503 with `Retry-After`, authentication/permission 503, timeout 504, other errors 502 (previously always 502). Upstream text is never returned; failures are logged as `openai_request_failed` with type and upstream status.

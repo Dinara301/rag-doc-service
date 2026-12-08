@@ -42,6 +42,10 @@ class RecordingStore:
         """Report the store as reachable."""
         return True
 
+    def check_compatibility(self) -> str | None:
+        """Report no problem."""
+        return None
+
     def close(self) -> None:
         """Record the shutdown."""
         self.closed = True

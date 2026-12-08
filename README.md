@@ -27,7 +27,7 @@ Use `uv run <command>` to run anything inside the environment (or `source .venv/
 
 ## Configuration
 
-Settings come from environment variables or a local `.env` file ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/), [ADR-0004](docs/adr/0004-config-lifespan-and-health.md)). Invalid values stop startup with a validation error; the API key is never printed.
+Settings come from environment variables or a local `.env` file ([pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/), [ADR-0004](docs/adr/0004-config-lifespan-and-health.md)). Invalid values stop startup with a validation error; the API key is never printed. Chroma options that the selected `CHROMA_MODE` ignores are rejected.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -36,7 +36,12 @@ Settings come from environment variables or a local `.env` file ([pydantic-setti
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model |
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per-request timeout for OpenAI calls |
 | `OPENAI_MAX_RETRIES` | `2` | SDK retries (0-10) with backoff on connection errors, 408, 409, 429 and 5xx |
-| `CHROMA_PATH` | `data/chroma` | Embedded Chroma directory |
+| `CHROMA_MODE` | `embedded` | `embedded` (local directory) or `http` (Chroma server, [ADR-0009](docs/adr/0009-chroma-server-mode.md)) |
+| `CHROMA_PATH` | `data/chroma` | Embedded Chroma directory (embedded mode only) |
+| `CHROMA_HOST` | `localhost` | Chroma server host (http mode only) |
+| `CHROMA_PORT` | `8000` | Chroma server port (http mode only) |
+| `CHROMA_SSL` | `false` | Use HTTPS to reach Chroma (http mode only) |
+| `CHROMA_TIMEOUT_SECONDS` | `10` | Per-request timeout for Chroma calls (http mode only) |
 | `CHUNK_SIZE_TOKENS` | `800` | Maximum chunk size in `cl100k_base` tokens |
 | `CHUNK_OVERLAP_TOKENS` | `150` | Overlap between chunks in tokens (counted inside the size; must be smaller than it) |
 | `MAX_FILE_BYTES` | `10485760` | Per-file upload limit (400 when exceeded) |
@@ -53,6 +58,13 @@ uv run uvicorn app.main:create_app --factory --reload
 ```
 
 The app is built by a factory, so importing `app.main` has no side effects (no `data/` created).
+
+To use a separate Chroma server instead of the embedded store (the server must be running first; use the same release as the locked client):
+
+```bash
+uv run chroma run --path /tmp/chroma-data --port 8000
+CHROMA_MODE=http CHROMA_HOST=127.0.0.1 CHROMA_PORT=8000 uv run uvicorn app.main:create_app --factory
+```
 
 Health endpoints: `GET /health/live` (alias `/health`) answers 200 while the process is up and never checks dependencies; `GET /health/ready` answers 200 when the API key is set and the vector store responds, otherwise 503 with a list of `reasons`. Use live for restarts and ready for traffic routing.
 
@@ -77,6 +89,20 @@ Errors (except FastAPI's 422 validation errors) share one JSON shape:
 ```
 
 `request_id` equals the `X-Request-ID` response header; quote it when reporting a problem. Unexpected failures return `500` with `"Internal server error"`; the details are only in the logs. Status codes per failure are listed in [DESIGN.md](DESIGN.md#failure-modes).
+
+## Chroma troubleshooting
+
+- **Startup fails with `Cannot connect to Chroma at ...`** (`CHROMA_MODE=http`): the server must be running before the API starts; check `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`.
+- **`/health/ready` says `vector store is unreachable`**: Chroma does not answer a heartbeat. Requests that need it return `503` meanwhile.
+- **`/health/ready` says `vector store server version is incompatible with this client`**: the server and the `chromadb` client are different major versions (for example a 0.x server with the locked 1.x client). Run the Chroma image with the same release as the client (`uv pip show chromadb`); the log line `vector_store_version_mismatch` has both versions. Chroma 1.5.9 servers report a fixed `1.0.0`, so only the major version is compared, and a mismatch within the same major is not detected.
+- **Documents ingested before the registry was added are not listed**: the store logs `registry_missing` at startup. Delete the Chroma data and re-ingest ([ADR-0010](docs/adr/0010-documents-registry.md)).
+
+## Chroma troubleshooting
+
+- **Startup fails with `Cannot connect to Chroma at ...`** (`CHROMA_MODE=http`): the server must be running before the API starts; check `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`.
+- **`/health/ready` says `vector store is unreachable`**: Chroma does not answer a heartbeat. Requests that need it return `503` meanwhile.
+- **`/health/ready` says `vector store server version is incompatible with this client`**: the server and the `chromadb` client are different major versions (for example a 0.x server with the locked 1.x client). Run the Chroma image with the same release as the client (`uv pip show chromadb`); the log line `vector_store_version_mismatch` has both versions. Chroma 1.5.9 servers report a fixed `1.0.0`, so only the major version is compared, and a mismatch within the same major is not detected.
+- **Documents ingested before the registry was added are not listed**: the store logs `registry_missing` at startup. Delete the Chroma data and re-ingest ([ADR-0010](docs/adr/0010-documents-registry.md)).
 
 ## Example
 
@@ -103,6 +129,17 @@ Tests mock OpenAI (hash embeddings + fake generator). They never call the live A
 uv run pytest
 ```
 
+### Running integration tests
+
+Tests marked `integration` (in `tests/integration/`) run the store and API against a real Chroma server over HTTP. They are skipped by default. Start a server, then select them:
+
+```bash
+uv run chroma run --path /tmp/chroma-it --port 8000   # in another terminal
+uv run pytest -m integration
+```
+
+Set `CHROMA_TEST_HOST` / `CHROMA_TEST_PORT` if the server is not on `127.0.0.1:8000`. Each test uses uniquely named collections and removes them, so the server can be reused. With no server the run stops with a message that says how to start one. CI will run them against the Chroma container (Plan 09). For a production-like check use the same Chroma release as the locked client (`uv pip show chromadb`).
+
 ## Quality checks
 
 All of these must pass before every commit:
@@ -127,6 +164,6 @@ Audit dependencies for known vulnerabilities (needs network):
 uv run pip-audit
 ```
 
-Known findings (2026-11-03): `chromadb 1.5.9` has 5 advisories with no fixed release yet (PYSEC-2026-311, -3813, -3814, -3815). They concern the Chroma HTTP server (remote model loading, RBAC/tenant checks). The current embedded mode with OpenAI embeddings does not expose them; when Chroma runs as a server (Plan 06), keep it on a private network and do not enable its auth providers or remote-code options.
+Known findings (2026-11-03): `chromadb 1.5.9` has 5 advisories with no fixed release yet (PYSEC-2026-311, -3813, -3814, -3815). They concern the Chroma HTTP server (remote model loading, RBAC/tenant checks). Embedded mode with OpenAI embeddings does not expose them. With `CHROMA_MODE=http`, keep the Chroma server on a private network that only the API can reach, and do not enable its auth providers or remote-code options ([ADR-0009](docs/adr/0009-chroma-server-mode.md)).
 
 Ruff is configured in `pyproject.toml` (line length 100; rules E, F, I, B, UP, S, D with Google docstring style). Module docstrings (`D100`) are not required, matching `PROJECT_RULES.md`; `assert` is allowed in tests.

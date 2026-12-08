@@ -30,11 +30,25 @@ flowchart LR
   LLM --> JSONResponse
 ```
 
+Storage can run embedded in the API process (development, tests) or as a separate Chroma server that several API instances share ([ADR-0009](docs/adr/0009-chroma-server-mode.md)):
+
+```mermaid
+flowchart LR
+  subgraph embedded [CHROMA_MODE=embedded]
+    A1[API] --> D1[(data/chroma)]
+  end
+  subgraph http [CHROMA_MODE=http]
+    A2[API replica 1] --> C[Chroma server]
+    A3[API replica 2] --> C
+    C --> D2[(Chroma volume)]
+  end
+```
+
 | Layer | Path | Responsibility |
 | --- | --- | --- |
 | HTTP | `app/api/` | Parse requests, call use-cases, return Pydantic models |
 | RAG | `app/rag/` | Load, chunk, embed, retrieve, prompt, generate |
-| Storage | `app/storage/` | Persist and query chunks (`VectorStore`: add, query, list, delete, `ping` for readiness, `close`); Chroma is hidden behind this |
+| Storage | `app/storage/` | Persist and query chunks (`VectorStore`: add, query, list, delete, `ping` and `check_compatibility` for readiness, `close`); Chroma, its client factory and its documents registry are hidden behind this |
 
 `app/config.py` holds model names (`gpt-4o-mini`, `text-embedding-3-small`), chunk sizes, and paths.
 
@@ -49,7 +63,7 @@ flowchart LR
 1. Validate **every** file before storing anything: allowed extension, size under the limit, readable PDF, non-empty text. One bad file rejects the whole request (HTTP 400) and nothing is stored.
 2. Split every file's text into overlapping chunks.
 3. Embed all chunks of all files with OpenAI `text-embedding-3-small` (batched, 100 inputs per request). Nothing is written yet, so an OpenAI failure stores nothing.
-4. Write vectors and metadata (`document_id`, `filename`) to Chroma, one document at a time, in batches no larger than the Chroma client's maximum batch size (5461 in Chroma 1.5; one larger call fails). If a write fails, delete every document this request started writing, then return the error ([ADR-0007](docs/adr/0007-ingest-consistency.md)).
+4. Write vectors and metadata (`document_id`, `filename`) to Chroma, then the document's registry record, one document at a time, in batches no larger than the Chroma client's maximum batch size (5461 in Chroma 1.5; one larger call fails). If a write fails, delete every document this request started writing, then return the error ([ADR-0007](docs/adr/0007-ingest-consistency.md)).
 5. Return document ids and chunk counts.
 
 Every request gets a correlation ID (`asgi-correlation-id` middleware): an inbound `X-Request-ID` UUID is kept, otherwise one is generated, and it is returned in the `X-Request-ID` response header. A structlog processor adds it as `request_id` to every log record written while the request is handled, including uvicorn's access line ([ADR-0005](docs/adr/0005-observability-stack.md)).
@@ -119,14 +133,20 @@ The API always attaches `sources` from retrieval (not from the model’s prose).
 
 `score` is cosine similarity approximated as `1 - distance` from Chroma (cosine space), clamped to `[0, 1]`. Empty corpus or empty retrieval still returns `200` with a clear `answer` and `sources: []`.
 
+## Storage
+
+`ChromaVectorStore` receives its Chroma client instead of creating it, so the same store works with an embedded client or an HTTP client to a Chroma server. `CHROMA_MODE` picks one ([ADR-0009](docs/adr/0009-chroma-server-mode.md)); clients are built in `app/storage/chroma_clients.py` (telemetry off). In HTTP mode the client is connected at startup (an unreachable server stops startup) and gets the configured request timeout. The store owns the client it is given and closes it on shutdown; tests can inject an in-memory client.
+
+Documents are listed from a small registry collection (one record per document: filename and chunk count) instead of scanning every chunk ([ADR-0010](docs/adr/0010-documents-registry.md)). Without cross-collection transactions the write order carries the consistency: on add, chunks first and registry last; on delete, registry first. A failed add never lists the document, and a failed delete is not listed and can be retried. **Migration:** data stored before the registry is not listed (the store logs `registry_missing`); delete the Chroma data and re-ingest.
+
 ## Data on disk
 
 | Path | Contents |
 | --- | --- |
-| `data/chroma/` | Chroma persistent store (extracted text is stored as chunks; uploaded bytes are not kept) |
+| `data/chroma/` | Chroma persistent store in embedded mode (extracted text is stored as chunks; uploaded bytes are not kept). In HTTP mode the data lives on the Chroma server's volume instead |
 | `.cache/tiktoken/` | Tokenizer file for chunking, filled once by `scripts/warm_tiktoken.py` (set `TIKTOKEN_CACHE_DIR` to move it); contains no user data |
 
-`data/chroma/` is created when the app is built (`create_app`), not on import. Both directories are gitignored.
+In embedded mode `data/chroma/` is created when the app starts, not on import. Both directories are gitignored.
 
 ## Observability
 
@@ -154,11 +174,13 @@ Error bodies are `ErrorResponse` (`detail`, `request_id`); `request_id` matches 
 | OpenAI rejects our key or permissions | `503` "Upstream service is misconfigured"; logged at error | Retry later; operator fixes the key | `test_openai_errors.py` |
 | OpenAI timeout (after SDK retries) | `504` | Retry with backoff | `test_openai_errors.py` |
 | Other OpenAI error (connection, 4xx, 5xx) | `502`; nothing stored on ingest | Retry with backoff | `test_openai_errors.py`, `test_ingest_consistency.py` |
-| Vector store write fails mid-ingest | `500`; this request's documents are deleted (`ingest_cleanup_failed` logged if that fails) | Retry the upload | `test_ingest_consistency.py` |
-| Vector store unreachable | `500` on requests that use it (catch-all); `/health/ready` is `503` | Retry later | `test_health.py` (readiness), `test_error_responses.py` (catch-all) |
+| Vector store write fails mid-ingest (other than a lost connection) | `500`; this request's documents are deleted (`ingest_cleanup_failed` logged if that fails) | Retry the upload | `test_ingest_consistency.py` |
+| Chroma server and client are different major versions | `/health/ready` is `503` "vector store server version is incompatible with this client"; both versions are logged | Operator aligns the Chroma image with the locked `chromadb` | `test_health.py` |
+| Chroma server and client are different major versions | `/health/ready` is `503` "vector store server version is incompatible with this client"; both versions are logged | Operator aligns the Chroma image with the locked `chromadb` | `test_health.py` |
+| Vector store unreachable (HTTP mode: connection failure or `CHROMA_TIMEOUT_SECONDS`) | `503` "Vector store is unavailable; retry later" on every route that uses it; reads were retried 3 times first, writes are attempted once and an interrupted ingest is cleaned up on a best-effort basis; `/health/ready` is `503` | Retry with backoff | `test_store_outages.py`, `test_health.py` |
 | Any other unexpected exception | `500` "Internal server error"; traceback (no locals) only in logs | Report the `request_id` | `test_error_responses.py`, `test_logging.py` |
 
-Upstream error text and stack traces never reach clients. Retries against OpenAI happen inside the SDK (`OPENAI_MAX_RETRIES`, `OPENAI_TIMEOUT_SECONDS`), so a failing request can take up to about `timeout x (retries + 1)` plus backoff.
+Upstream error text, addresses and stack traces never reach clients. Chroma reads (`query`, `list_documents`) are retried up to 3 times on connection errors with short exponential backoff (about 0.2 s, 0.4 s); writes and deletes are never retried because a lost reply could hide a completed write, and readiness pings are not retried so probes report the current state. Retries against OpenAI happen inside the SDK (`OPENAI_MAX_RETRIES`, `OPENAI_TIMEOUT_SECONDS`), so a failing request can take up to about `timeout x (retries + 1)` plus backoff.
 
 ## Security (v1)
 

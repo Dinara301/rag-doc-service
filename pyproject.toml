@@ -21,6 +21,8 @@ dependencies = [
     "prometheus-fastapi-instrumentator>=8.1.0",
     "langchain-text-splitters>=1.1.3",
     "tiktoken>=0.14.0",
+    "tenacity>=9.0.0",
+    "httpx>=0.28.0",
 ]
 
 [dependency-groups]
@@ -65,3 +67,5 @@ files = ["app", "scripts", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "-m 'not integration'"
+markers = ["integration: needs a running Chroma server; run with `pytest -m integration`"]

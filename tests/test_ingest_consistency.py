@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from app.config import Settings
 from app.main import create_app
 from app.rag.ingest import IncomingFile, ingest_documents
+from app.storage.chroma_clients import create_persistent_client
 from app.storage.vector_store import ChromaVectorStore, StoredChunk
 from tests.conftest import FakeAnswerGenerator, HashEmbedder
 
@@ -23,7 +24,7 @@ class StoreFailingOnWrite(ChromaVectorStore):
 
     def __init__(self, path: Path, *, fail_on_call: int, write_before_failing: bool) -> None:
         """Open the store and remember when and how to fail."""
-        super().__init__(path)
+        super().__init__(create_persistent_client(path))
         self.calls = 0
         self.fail_on_call = fail_on_call
         self.write_before_failing = write_before_failing
@@ -89,9 +90,34 @@ def test_store_failure_on_second_document_leaves_nothing(
         store.close()
 
 
+def test_registry_failure_removes_the_chunks_ingest_already_wrote(tmp_path: Path) -> None:
+    """If the registry write fails after the chunks, ingest's cleanup leaves nothing behind."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
+    real_registry = store._registry
+
+    class FailingUpsert:
+        """Registry stand-in whose `upsert` fails."""
+
+        def __getattr__(self, name: str) -> object:
+            """Delegate everything else to the real registry."""
+            return getattr(real_registry, name)
+
+        def upsert(self, **_: object) -> None:
+            """Fail like an unreachable registry."""
+            raise RuntimeError("simulated registry failure")
+
+    store._registry = FailingUpsert()  # type: ignore[assignment]
+    try:
+        with pytest.raises(RuntimeError, match="simulated registry failure"):
+            _ingest(store)
+        assert store.query(embedding=HashEmbedder().embed_texts(["widgets"])[0], top_k=10) == []
+    finally:
+        store.close()
+
+
 def test_embedding_failure_on_a_later_file_stores_nothing(tmp_path: Path) -> None:
     """All files are embedded before any write, so a late OpenAI failure stores nothing."""
-    store = ChromaVectorStore(tmp_path / "chroma")
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
     try:
         with pytest.raises(OpenAIError):
             _ingest(store, EmbedderFailingOnCall(fail_on_call=3))
@@ -102,7 +128,7 @@ def test_embedding_failure_on_a_later_file_stores_nothing(tmp_path: Path) -> Non
 
 def test_success_path_stores_every_document(tmp_path: Path) -> None:
     """Without failures, all documents are stored with their chunk counts."""
-    store = ChromaVectorStore(tmp_path / "chroma")
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
     try:
         records = ingest_documents(
             files=FILES, settings=Settings(), embedder=HashEmbedder(), vector_store=store

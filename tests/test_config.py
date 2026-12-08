@@ -10,7 +10,17 @@ from app.main import build_openai_client
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Isolate each test from the developer's real environment and `.env` file."""
-    for name in ("OPENAI_API_KEY", "CHAT_MODEL", "CHROMA_PATH", "MAX_FILE_BYTES"):
+    for name in (
+        "OPENAI_API_KEY",
+        "CHAT_MODEL",
+        "CHROMA_MODE",
+        "CHROMA_PATH",
+        "CHROMA_HOST",
+        "CHROMA_PORT",
+        "CHROMA_SSL",
+        "CHROMA_TIMEOUT_SECONDS",
+        "MAX_FILE_BYTES",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
 
@@ -114,3 +124,61 @@ def test_chunk_overlap_must_be_smaller_than_chunk_size() -> None:
     with pytest.raises(ValidationError, match="chunk_overlap_tokens"):
         Settings(chunk_size_tokens=100, chunk_overlap_tokens=100)
     assert Settings(chunk_size_tokens=100, chunk_overlap_tokens=99).chunk_overlap_tokens == 99
+
+
+def test_chroma_defaults_to_embedded_mode() -> None:
+    """Without configuration the app uses the embedded store, as before."""
+    settings = Settings()
+
+    assert settings.chroma_mode == "embedded"
+    assert (settings.chroma_host, settings.chroma_port) == ("localhost", 8000)
+    assert settings.chroma_ssl is False
+
+
+def test_http_mode_reads_connection_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP mode takes host, port, SSL and timeout from the environment."""
+    monkeypatch.setenv("CHROMA_MODE", "http")
+    monkeypatch.setenv("CHROMA_HOST", "chroma")
+    monkeypatch.setenv("CHROMA_PORT", "9000")
+    monkeypatch.setenv("CHROMA_SSL", "true")
+    monkeypatch.setenv("CHROMA_TIMEOUT_SECONDS", "2.5")
+
+    settings = Settings()
+
+    assert settings.chroma_mode == "http"
+    assert (settings.chroma_host, settings.chroma_port, settings.chroma_ssl) == (
+        "chroma",
+        9000,
+        True,
+    )
+    assert settings.chroma_timeout_seconds == 2.5
+
+
+@pytest.mark.parametrize("field", ["chroma_host", "chroma_port", "chroma_ssl"])
+def test_embedded_mode_rejects_http_options(field: str) -> None:
+    """Setting a server option without CHROMA_MODE=http is a mistake, so startup stops."""
+    values = {"chroma_host": "chroma", "chroma_port": 9000, "chroma_ssl": True}
+
+    with pytest.raises(ValidationError, match=f"{field.upper()} ignored.*CHROMA_MODE=http"):
+        Settings(**{field: values[field]})  # type: ignore[arg-type]
+
+
+def test_http_mode_rejects_chroma_path(tmp_path: Path) -> None:
+    """A data directory means nothing to a remote server, so setting it is rejected."""
+    with pytest.raises(ValidationError, match="CHROMA_PATH ignored"):
+        Settings(chroma_mode="http", chroma_path=tmp_path)
+
+
+@pytest.mark.parametrize("port", [0, 65536])
+def test_http_mode_rejects_invalid_port(port: int) -> None:
+    """Ports outside 1-65535 are rejected."""
+    with pytest.raises(ValidationError):
+        Settings(chroma_mode="http", chroma_port=port)
+
+
+def test_http_mode_rejects_empty_host_and_non_positive_timeout() -> None:
+    """An empty host or a zero timeout cannot work."""
+    with pytest.raises(ValidationError):
+        Settings(chroma_mode="http", chroma_host="")
+    with pytest.raises(ValidationError):
+        Settings(chroma_mode="http", chroma_timeout_seconds=0)
