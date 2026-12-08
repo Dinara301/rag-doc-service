@@ -1,9 +1,14 @@
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+import structlog
 from chromadb.api.client import Client
+
+log = structlog.get_logger(__name__)
+
+# Chroma needs an embedding or a document per record; registry records carry neither meaningfully.
+_REGISTRY_VECTOR: list[float] = [0.0]
 
 
 @dataclass(frozen=True)
@@ -56,7 +61,7 @@ class VectorStore(Protocol):
         """Return a summary of every ingested document."""
 
     def delete_document(self, document_id: str) -> bool:
-        """Delete all chunks of a document; return False if the document does not exist."""
+        """Delete a document and all its chunks; return False if the document does not exist."""
 
     def ping(self) -> bool:
         """Return True if the store is reachable and can serve requests; never raises."""
@@ -66,7 +71,12 @@ class VectorStore(Protocol):
 
 
 class ChromaVectorStore:
-    """`VectorStore` backed by a ChromaDB collection (cosine distance) on an injected client."""
+    """`VectorStore` backed by ChromaDB (cosine distance) on an injected client.
+
+    Chunks live in one collection. A second, small "registry" collection holds one record per
+    document (filename and chunk count), so listing documents does not scan every chunk
+    (ADR-0010).
+    """
 
     def __init__(
         self,
@@ -75,7 +85,7 @@ class ChromaVectorStore:
         *,
         max_batch_size: int | None = None,
     ) -> None:
-        """Use `client` and open or create the chunk collection `collection_name`.
+        """Use `client` and open or create the chunk collection `collection_name` and its registry.
 
         The store takes ownership of `client` and closes it in `close()`. Build clients with
         `app.storage.chroma_clients`. `max_batch_size` caps how many chunks go into one Chroma
@@ -88,6 +98,11 @@ class ChromaVectorStore:
             name=collection_name,
             metadata={"hnsw:space": "cosine"},
         )
+        self._registry = self._client.get_or_create_collection(
+            name=f"{collection_name}_registry", embedding_function=None
+        )
+        if self._collection.count() > 0 and self._registry.count() == 0:
+            log.warning("registry_missing", hint="chunks exist without a registry; re-ingest")
 
     def add_chunks(
         self,
@@ -98,8 +113,11 @@ class ChromaVectorStore:
     ) -> None:
         """Persist chunks with their embeddings in batches of at most `max_batch_size`.
 
-        `ids`, `chunks` and `embeddings` align by index. If a later batch fails, earlier batches
-        stay written; ingest deletes the document in that case (ADR-0007).
+        `ids`, `chunks` and `embeddings` align by index and must hold every chunk of the
+        document(s) in one call: the registry records the chunk count of this call. Chunks are
+        written first and the registry last, so a failure never lists a document that is not
+        fully stored. Earlier batches stay written; ingest deletes the document in that case
+        (ADR-0007).
         """
         for start in range(0, len(ids), self._max_batch_size):
             end = start + self._max_batch_size
@@ -114,6 +132,7 @@ class ChromaVectorStore:
                     for chunk in batch_chunks
                 ],
             )
+        self._register(chunks)
 
     def query(self, *, embedding: list[float], top_k: int) -> list[RetrievedChunk]:
         """Return up to `top_k` chunks nearest to `embedding`, best match first.
@@ -146,26 +165,54 @@ class ChromaVectorStore:
             )
         return retrieved
 
+    def _register(self, chunks: list[StoredChunk]) -> None:
+        """Record each document of `chunks` (filename and chunk count) in the registry."""
+        counts: dict[str, int] = {}
+        filenames: dict[str, str] = {}
+        for chunk in chunks:
+            counts[chunk.document_id] = counts.get(chunk.document_id, 0) + 1
+            filenames.setdefault(chunk.document_id, chunk.filename)
+        if not counts:
+            return
+        vectors: _ChromaEmbeddings = [_REGISTRY_VECTOR for _ in counts]
+        self._registry.upsert(
+            ids=list(counts),
+            embeddings=vectors,
+            metadatas=[
+                {"filename": filenames[document_id], "chunk_count": count}
+                for document_id, count in counts.items()
+            ],
+        )
+
     def list_documents(self) -> list[DocumentRecord]:
-        """Return a summary of every ingested document, counting chunks per document."""
-        payload = self._collection.get(include=["metadatas"])
-        chunk_counts: Counter[tuple[str, str]] = Counter()
-        for metadata in payload.get("metadatas") or []:
-            if metadata is not None:
-                chunk_counts[(str(metadata["document_id"]), str(metadata["filename"]))] += 1
-        return [
-            DocumentRecord(document_id=document_id, filename=filename, chunk_count=count)
-            for (document_id, filename), count in chunk_counts.items()
+        """Return every registered document, ordered by filename then id."""
+        payload = self._registry.get(include=["metadatas"])
+        records = [
+            DocumentRecord(
+                document_id=document_id,
+                filename=str(metadata["filename"]),
+                chunk_count=int(str(metadata["chunk_count"])),
+            )
+            for document_id, metadata in zip(
+                payload["ids"], payload.get("metadatas") or [], strict=True
+            )
+            if metadata is not None
         ]
+        return sorted(records, key=lambda record: (record.filename, record.document_id))
 
     def delete_document(self, document_id: str) -> bool:
-        """Delete all chunks of a document; return False if the document does not exist."""
-        existing = self._collection.get(where={"document_id": document_id})
-        ids = existing.get("ids") or []
-        if not ids:
-            return False
-        self._collection.delete(ids=ids)
-        return True
+        """Delete a document's registry entry, then its chunks; False if it is not stored.
+
+        The registry goes first, so a failure part-way never lists a document whose chunks are
+        gone. Retrying a failed delete still finds and removes the leftover chunks.
+        """
+        registered = bool(self._registry.get(ids=[document_id])["ids"])
+        if registered:
+            self._registry.delete(ids=[document_id])
+        chunk_ids = self._collection.get(where={"document_id": document_id}).get("ids") or []
+        if chunk_ids:
+            self._collection.delete(ids=chunk_ids)
+        return registered or bool(chunk_ids)
 
     def ping(self) -> bool:
         """Return True if the Chroma heartbeat succeeds; any error counts as unreachable."""

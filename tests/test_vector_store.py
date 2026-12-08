@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -6,6 +7,7 @@ import chromadb
 import pytest
 from chromadb.api.client import Client
 from chromadb.config import Settings as ChromaSettings
+from structlog.testing import capture_logs
 
 from app.storage.chroma_clients import create_persistent_client
 from app.storage.vector_store import ChromaVectorStore, DocumentRecord, StoredChunk
@@ -153,3 +155,149 @@ def test_persistent_client_factory_creates_the_directory(tmp_path: Path) -> None
         assert client.heartbeat() > 0
     finally:
         client.close()
+
+
+class FailingCollection:
+    """Wraps a Chroma collection and fails the chosen method, after `allow` successful calls."""
+
+    def __init__(self, inner: Any, method: str, *, allow: int = 0) -> None:
+        """Delegate to `inner`; raise from `method` once `allow` calls have succeeded."""
+        self._inner = inner
+        self._method = method
+        self._allow = allow
+
+    def __getattr__(self, name: str) -> Any:
+        """Return the wrapped attribute, wrapping the failing method."""
+        attribute = getattr(self._inner, name)
+        if name != self._method:
+            return attribute
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if self._allow <= 0:
+                raise RuntimeError(f"simulated {name} failure")
+            self._allow -= 1
+            return attribute(*args, **kwargs)
+
+        return call
+
+
+def _chunks(document_id: str, filename: str, count: int) -> tuple[list[str], list[StoredChunk]]:
+    """Return ids and chunks for a document of `count` chunks."""
+    return (
+        [f"{document_id}-{index}" for index in range(count)],
+        [
+            StoredChunk(document_id=document_id, filename=filename, text=f"{filename} part {i}")
+            for i in range(count)
+        ],
+    )
+
+
+def _add(store: ChromaVectorStore, document_id: str, filename: str, count: int) -> None:
+    """Add a document of `count` chunks with simple embeddings."""
+    ids, chunks = _chunks(document_id, filename, count)
+    store.add_chunks(ids=ids, chunks=chunks, embeddings=[[1.0, float(i)] for i in range(count)])
+
+
+def test_list_documents_reads_the_registry_not_the_chunks(tmp_path: Path) -> None:
+    """Counts come from the registry, sorted by filename, without touching the chunk collection."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
+    try:
+        _add(store, "b", "b.md", 3)
+        _add(store, "a", "a.md", 2)
+        store._collection = FailingCollection(store._collection, "get")  # type: ignore[assignment]
+
+        assert store.list_documents() == [
+            DocumentRecord(document_id="a", filename="a.md", chunk_count=2),
+            DocumentRecord(document_id="b", filename="b.md", chunk_count=3),
+        ]
+    finally:
+        store.close()
+
+
+def test_delete_removes_registry_entry_and_chunks(tmp_path: Path) -> None:
+    """Deleting a document removes it from the listing and from search results."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
+    try:
+        _add(store, "a", "a.md", 2)
+        _add(store, "b", "b.md", 1)
+
+        assert store.delete_document("a") is True
+
+        assert [record.document_id for record in store.list_documents()] == ["b"]
+        assert {hit.document_id for hit in store.query(embedding=[1.0, 0.0], top_k=10)} == {"b"}
+        assert store.delete_document("a") is False
+    finally:
+        store.close()
+
+
+def test_failed_chunk_write_never_lists_the_document(tmp_path: Path) -> None:
+    """If a later batch fails, the registry is not written, so no phantom document is listed."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"), max_batch_size=2)
+    try:
+        store._collection = FailingCollection(  # type: ignore[assignment]
+            store._collection, "add", allow=1
+        )
+
+        with pytest.raises(RuntimeError, match="simulated add failure"):
+            _add(store, "a", "a.md", 5)
+
+        assert store.list_documents() == []
+    finally:
+        store.close()
+
+
+def test_failed_registry_write_leaves_chunks_that_delete_cleans_up(tmp_path: Path) -> None:
+    """Chunks are written first; if the registry write fails, delete still removes the chunks."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
+    try:
+        store._registry = FailingCollection(store._registry, "upsert")  # type: ignore[assignment]
+
+        with pytest.raises(RuntimeError, match="simulated upsert failure"):
+            _add(store, "a", "a.md", 2)
+
+        assert store.list_documents() == []
+        assert store.delete_document("a") is True
+        assert store.query(embedding=[1.0, 0.0], top_k=10) == []
+    finally:
+        store.close()
+
+
+def test_failed_chunk_delete_is_not_listed_and_a_retry_finishes(tmp_path: Path) -> None:
+    """The registry entry goes first, so a half-finished delete is not listed and can be retried."""
+    store = ChromaVectorStore(create_persistent_client(tmp_path / "chroma"))
+    try:
+        _add(store, "a", "a.md", 2)
+        real_chunks = store._collection
+        store._collection = FailingCollection(real_chunks, "delete")  # type: ignore[assignment]
+
+        with pytest.raises(RuntimeError, match="simulated delete failure"):
+            store.delete_document("a")
+        assert store.list_documents() == []
+
+        store._collection = real_chunks
+        assert store.delete_document("a") is True
+        assert store.query(embedding=[1.0, 0.0], top_k=10) == []
+    finally:
+        store.close()
+
+
+def test_chunks_without_a_registry_are_reported_at_startup(tmp_path: Path) -> None:
+    """Data from before the registry existed is not listed; a warning says to re-ingest."""
+    path = tmp_path / "chroma"
+    old = ChromaVectorStore(create_persistent_client(path))
+    legacy_vectors: list[Sequence[float]] = [[1.0, 0.0]]
+    old._collection.add(
+        ids=["a-0"],
+        documents=["legacy"],
+        embeddings=legacy_vectors,
+        metadatas=[{"document_id": "a", "filename": "a.md"}],
+    )
+    old.close()
+
+    with capture_logs() as logs:
+        store = ChromaVectorStore(create_persistent_client(path))
+    try:
+        assert [entry["event"] for entry in logs] == ["registry_missing"]
+        assert store.list_documents() == []
+    finally:
+        store.close()

@@ -26,6 +26,7 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Changed
 
+- Documents are listed from a registry collection instead of scanning all chunks ([ADR-0010](docs/adr/0010-documents-registry.md)); `delete_document` removes the registry entry first, then the chunks, and can be retried after a failure. **Data stored before this change is not listed: delete the Chroma data and re-ingest** (a `registry_missing` warning is logged at startup).
 - `ChromaVectorStore` now takes a Chroma client (built by `app.storage.chroma_clients.create_persistent_client`) instead of a path, preparing the switch to a Chroma server. No behavior change.
 - Chunking uses `langchain-text-splitters` with real token counts ([ADR-0008](docs/adr/0008-token-aware-chunking-library.md)) instead of the hand-written 4-characters-per-token splitter. Chunks never exceed `CHUNK_SIZE_TOKENS` (overlap included), text is no longer rewritten, and special-token strings in documents are safe. **Chunk boundaries differ: re-ingest existing documents.** `CHUNK_OVERLAP_TOKENS` must now be smaller than `CHUNK_SIZE_TOKENS` (validated at startup).
 - Error bodies now include `request_id` (matches `X-Request-ID`), including `HTTPException` responses such as 404 and 503. Unexpected exceptions return a generic JSON `500` instead of a plain-text error; the traceback is logged only. FastAPI's 422 body is unchanged.

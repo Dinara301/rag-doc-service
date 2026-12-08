@@ -123,6 +123,8 @@ The API always attaches `sources` from retrieval (not from the model’s prose).
 
 `ChromaVectorStore` receives its Chroma client instead of creating it, so the same store works with an embedded client or an HTTP client to a Chroma server. `CHROMA_MODE` picks one ([ADR-0009](docs/adr/0009-chroma-server-mode.md)); clients are built in `app/storage/chroma_clients.py` (telemetry off). In HTTP mode the client is connected at startup (an unreachable server stops startup) and gets the configured request timeout. The store owns the client it is given and closes it on shutdown; tests can inject an in-memory client.
 
+Documents are listed from a small registry collection (one record per document: filename and chunk count) instead of scanning every chunk ([ADR-0010](docs/adr/0010-documents-registry.md)). Without cross-collection transactions the write order carries the consistency: on add, chunks first and registry last; on delete, registry first. A failed add never lists the document, and a failed delete is not listed and can be retried. **Migration:** data stored before the registry is not listed (the store logs `registry_missing`); delete the Chroma data and re-ingest.
+
 ## Data on disk
 
 | Path | Contents |

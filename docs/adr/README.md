@@ -53,3 +53,4 @@ Two or three bullets: what gets easier, harder, or must be watched.
 - [0007. Ingest consistency](0007-ingest-consistency.md) - Accepted
 - [0008. Token-aware chunking with a library](0008-token-aware-chunking-library.md) - Accepted
 - [0009. Chroma server mode](0009-chroma-server-mode.md) - Accepted
+- [0010. Documents registry](0010-documents-registry.md) - Accepted
