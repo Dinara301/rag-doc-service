@@ -20,7 +20,7 @@ The embedded `PersistentClient` keeps data in the API process's directory, so on
 - `chromadb.HttpClient` has no timeout option and connects while it is built. We set the timeout on its HTTP session afterwards (a private attribute; startup fails loudly if a Chroma upgrade moves it) and an unreachable server fails startup with the address in the message. Building the client against a server that accepts connections but never answers can still block; the orchestrator should start Chroma first and probe it.
 - Reads (`query`, `list_documents`) are retried 3 times on connection errors with `tenacity`; writes, deletes and readiness pings are not. Lost connections surface as `StoreUnavailableError` and map to a generic 503.
 - Chroma stays on a private network: its auth providers are not used and the server has known unfixed advisories (see the README).
-- Client and server versions are pinned together; readiness checks compatibility.
+- Client and server versions are pinned together. The server's `/version` is a fixed `1.0.0` in Chroma 1.5.9, so readiness compares only major versions (catches a 0.x server with a 1.x client, not a mismatch inside one major); the exact release is pinned in the deployment files.
 - `VectorStore` stays a protocol, so a swap to pgvector or Qdrant is one new class.
 
 ## Consequences

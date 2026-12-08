@@ -161,6 +161,8 @@ Error bodies are `ErrorResponse` (`detail`, `request_id`); `request_id` matches 
 | OpenAI timeout (after SDK retries) | `504` | Retry with backoff | `test_openai_errors.py` |
 | Other OpenAI error (connection, 4xx, 5xx) | `502`; nothing stored on ingest | Retry with backoff | `test_openai_errors.py`, `test_ingest_consistency.py` |
 | Vector store write fails mid-ingest (other than a lost connection) | `500`; this request's documents are deleted (`ingest_cleanup_failed` logged if that fails) | Retry the upload | `test_ingest_consistency.py` |
+| Chroma server and client are different major versions | `/health/ready` is `503` "vector store server version is incompatible with this client"; both versions are logged | Operator aligns the Chroma image with the locked `chromadb` | `test_health.py` |
+| Chroma server and client are different major versions | `/health/ready` is `503` "vector store server version is incompatible with this client"; both versions are logged | Operator aligns the Chroma image with the locked `chromadb` | `test_health.py` |
 | Vector store unreachable (HTTP mode: connection failure or `CHROMA_TIMEOUT_SECONDS`) | `503` "Vector store is unavailable; retry later" on every route that uses it; reads were retried 3 times first, writes are attempted once and an interrupted ingest is cleaned up on a best-effort basis; `/health/ready` is `503` | Retry with backoff | `test_store_outages.py`, `test_health.py` |
 | Any other unexpected exception | `500` "Internal server error"; traceback (no locals) only in logs | Report the `request_id` | `test_error_responses.py`, `test_logging.py` |
 

@@ -8,6 +8,8 @@ Every commit that changes behavior, configuration, tooling, or documentation add
 
 ### Added
 
+- `/health/ready` reports `vector store server version is incompatible with this client` when the Chroma server and client have different major versions (details in the logs). Chroma 1.5.9 servers report a fixed `1.0.0`, so only major versions are compared. README has a new Chroma troubleshooting section.
+- `/health/ready` reports `vector store server version is incompatible with this client` when the Chroma server and client have different major versions (details in the logs). Chroma 1.5.9 servers report a fixed `1.0.0`, so only major versions are compared. README has a new Chroma troubleshooting section.
 - `CHROMA_MODE=http` runs against a separate Chroma server (`CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`, `CHROMA_TIMEOUT_SECONDS`), so API instances can share one vector store ([ADR-0009](docs/adr/0009-chroma-server-mode.md)). The default stays `embedded`. Chroma options that the selected mode ignores (for example `CHROMA_HOST` without `CHROMA_MODE=http`) stop startup.
 - `langchain-text-splitters` and `tiktoken` dependencies (ADR-0008), `scripts/warm_tiktoken.py`, and `app/rag/tokenizer.py` for an offline-safe `cl100k_base` encoding cached in `.cache/tiktoken`. Run the warm script once per checkout; tests stop with a clear message if the cache is empty.
 - `MAX_REQUEST_BYTES` (default 50 MiB): requests whose `Content-Length` exceeds it get `413` before the body is read, so oversized uploads are not received, spooled or embedded.

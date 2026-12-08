@@ -83,6 +83,20 @@ Errors (except FastAPI's 422 validation errors) share one JSON shape:
 
 `request_id` equals the `X-Request-ID` response header; quote it when reporting a problem. Unexpected failures return `500` with `"Internal server error"`; the details are only in the logs. Status codes per failure are listed in [DESIGN.md](DESIGN.md#failure-modes).
 
+## Chroma troubleshooting
+
+- **Startup fails with `Cannot connect to Chroma at ...`** (`CHROMA_MODE=http`): the server must be running before the API starts; check `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`.
+- **`/health/ready` says `vector store is unreachable`**: Chroma does not answer a heartbeat. Requests that need it return `503` meanwhile.
+- **`/health/ready` says `vector store server version is incompatible with this client`**: the server and the `chromadb` client are different major versions (for example a 0.x server with the locked 1.x client). Run the Chroma image with the same release as the client (`uv pip show chromadb`); the log line `vector_store_version_mismatch` has both versions. Chroma 1.5.9 servers report a fixed `1.0.0`, so only the major version is compared, and a mismatch within the same major is not detected.
+- **Documents ingested before the registry was added are not listed**: the store logs `registry_missing` at startup. Delete the Chroma data and re-ingest ([ADR-0010](docs/adr/0010-documents-registry.md)).
+
+## Chroma troubleshooting
+
+- **Startup fails with `Cannot connect to Chroma at ...`** (`CHROMA_MODE=http`): the server must be running before the API starts; check `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL`.
+- **`/health/ready` says `vector store is unreachable`**: Chroma does not answer a heartbeat. Requests that need it return `503` meanwhile.
+- **`/health/ready` says `vector store server version is incompatible with this client`**: the server and the `chromadb` client are different major versions (for example a 0.x server with the locked 1.x client). Run the Chroma image with the same release as the client (`uv pip show chromadb`); the log line `vector_store_version_mismatch` has both versions. Chroma 1.5.9 servers report a fixed `1.0.0`, so only the major version is compared, and a mismatch within the same major is not detected.
+- **Documents ingested before the registry was added are not listed**: the store logs `registry_missing` at startup. Delete the Chroma data and re-ingest ([ADR-0010](docs/adr/0010-documents-registry.md)).
+
 ## Example
 
 Upload:

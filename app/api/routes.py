@@ -43,13 +43,16 @@ def health() -> HealthResponse:
 def ready(services: ServicesDep, response: Response) -> ReadinessResponse:
     """Readiness check: 200 when the service can do real work, else 503 with reasons.
 
-    Not ready when the OpenAI API key is missing or the vector store does not answer a ping.
+    Not ready when the OpenAI API key is missing, the vector store does not answer a ping, or
+    its server version is incompatible with this client (details are logged, not returned).
     """
     reasons: list[str] = []
     if not services.settings.openai_configured:
         reasons.append("OPENAI_API_KEY is not configured")
     if not services.vector_store.ping():
         reasons.append("vector store is unreachable")
+    elif (problem := services.vector_store.check_compatibility()) is not None:
+        reasons.append(problem)
     if reasons:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return ReadinessResponse(status="not_ready", reasons=reasons)

@@ -2,6 +2,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
+import chromadb
 import httpx
 import structlog
 from chromadb.api.client import Client
@@ -96,6 +97,12 @@ class VectorStore(Protocol):
 
     def ping(self) -> bool:
         """Return True if the store is reachable and can serve requests; never raises."""
+
+    def check_compatibility(self) -> str | None:
+        """Return why the store's server cannot work with this client, or None if it can.
+
+        Never raises; reachability is `ping`'s job, so an unreachable server returns None.
+        """
 
     def close(self) -> None:
         """Release the store's resources; called once on application shutdown."""
@@ -299,6 +306,28 @@ class ChromaVectorStore:
         except Exception:
             return False
         return True
+
+    def check_compatibility(self) -> str | None:
+        """Return a reason if the server's major version differs from the client's, else None.
+
+        Chroma 1.5.9 servers report a fixed `1.0.0` from `/version`, so an exact comparison
+        would always fail; the major version still catches a 0.x server with a 1.x client
+        (ADR-0009). Unreachable servers and unparsable versions are not reported here.
+        """
+        try:
+            server_version = self._client.get_version()
+            server_major = int(server_version.split(".")[0])
+        except Exception:
+            return None
+        client_version = chromadb.__version__
+        if server_major == int(client_version.split(".")[0]):
+            return None
+        log.warning(
+            "vector_store_version_mismatch",
+            client_version=client_version,
+            server_version=server_version,
+        )
+        return "vector store server version is incompatible with this client"
 
     def close(self) -> None:
         """Close the underlying Chroma client and release its file handles."""
